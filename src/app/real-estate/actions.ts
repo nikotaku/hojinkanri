@@ -21,6 +21,16 @@ type TextField = (typeof TEXT_FIELDS)[number];
 type DateField = (typeof DATE_FIELDS)[number];
 export type EditableField = TextField | DateField | "key_count" | "tags";
 
+/**
+ * サーバーアクションの結果。本番ビルドの Next.js は投げた例外の文面を
+ * 伏せてしまうので、入力の不備などは例外にせず、この形で返して画面に出す。
+ */
+export type SaveResult = { ok: true } | { ok: false; error: string };
+const failed = (caught: unknown): SaveResult => ({
+  ok: false,
+  error: caught instanceof Error ? caught.message : "保存できませんでした。",
+});
+
 const isTextField = (f: string): f is TextField =>
   (TEXT_FIELDS as readonly string[]).includes(f);
 const isDateField = (f: string): f is DateField =>
@@ -34,7 +44,19 @@ export async function saveRealEstateCell(
   id: string,
   field: EditableField,
   value: string | string[],
-) {
+): Promise<SaveResult> {
+  try {
+    return await writeCell(id, field, value);
+  } catch (caught) {
+    return failed(caught);
+  }
+}
+
+async function writeCell(
+  id: string,
+  field: EditableField,
+  value: string | string[],
+): Promise<SaveResult> {
   if (!id) throw new Error("行が不正です。");
 
   const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
@@ -80,10 +102,21 @@ export async function saveRealEstateCell(
     .eq("id", id);
   if (error) throw new Error(error.message);
   revalidatePath("/real-estate");
+  return { ok: true };
 }
 
 /** 行を1つ追加して、追加した行を返す（末尾に並ぶ） */
-export async function addRealEstateRow(name: string) {
+export async function addRealEstateRow(
+  name: string,
+): Promise<{ ok: true; row: unknown } | { ok: false; error: string }> {
+  try {
+    return { ok: true, row: await insertRow(name) };
+  } catch (caught) {
+    return { ok: false, error: caught instanceof Error ? caught.message : "行を追加できませんでした。" };
+  }
+}
+
+async function insertRow(name: string) {
   const db = realEstateDb();
   const { data: last, error: lastError } = await db
     .from("real_estate_properties")
@@ -104,12 +137,17 @@ export async function addRealEstateRow(name: string) {
 }
 
 /** 行を削除する */
-export async function deleteRealEstateRow(id: string) {
-  if (!id) throw new Error("行が不正です。");
-  const { error } = await realEstateDb()
-    .from("real_estate_properties")
-    .delete()
-    .eq("id", id);
-  if (error) throw new Error(error.message);
-  revalidatePath("/real-estate");
+export async function deleteRealEstateRow(id: string): Promise<SaveResult> {
+  try {
+    if (!id) throw new Error("行が不正です。");
+    const { error } = await realEstateDb()
+      .from("real_estate_properties")
+      .delete()
+      .eq("id", id);
+    if (error) throw new Error(error.message);
+    revalidatePath("/real-estate");
+    return { ok: true };
+  } catch (caught) {
+    return { ok: false, error: caught instanceof Error ? caught.message : "削除できませんでした。" };
+  }
 }

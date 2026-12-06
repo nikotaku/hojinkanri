@@ -53,6 +53,9 @@ export function RealEstateSheet({ rows, tagOptions, internetOptions, presenceOpt
   // 保存は1件ずつ順番に流す。先に出した更新が後から届いて、新しい値を
   // 上書きしてしまうのを防ぐ。
   const queue = useRef<Promise<unknown>>(Promise.resolve());
+  // セルごとの「何番目の編集か」。保存が失敗しても、そのあと同じセルが
+  // もう一度編集されていたら巻き戻さない（新しい値を消さないため）。
+  const edits = useRef(new Map<string, number>());
 
   /** 画面の値を書き換える（rowsRef と state を必ず一緒に動かす） */
   function setRows(next: (current: RealEstateRow[]) => RealEstateRow[]) {
@@ -86,6 +89,9 @@ export function RealEstateSheet({ rows, tagOptions, internetOptions, presenceOpt
       string,
       unknown
     >)?.[field];
+    const key = `${rowId}:${field}`;
+    const mine = (edits.current.get(key) ?? 0) + 1;
+    edits.current.set(key, mine);
     setRows((current) =>
       current.map((r) => (r.id === rowId ? { ...r, [field]: normalize(field, value) } : r)),
     );
@@ -93,13 +99,17 @@ export function RealEstateSheet({ rows, tagOptions, internetOptions, presenceOpt
     setError("");
     const run = queue.current.then(async () => {
       try {
-        await saveRealEstateCell(rowId, field, value);
+        const result = await saveRealEstateCell(rowId, field, value);
+        if (!result.ok) throw new Error(result.error);
         setSavedAt(Date.now());
       } catch (caught) {
-        setRows((current) =>
-          current.map((r) => (r.id === rowId ? { ...r, [field]: previous } : r)),
-        );
-        setError(caught instanceof Error ? caught.message : "保存できませんでした。");
+        // このあと同じセルが編集されていたら、その新しい値のほうが正しい。
+        if (edits.current.get(key) === mine) {
+          setRows((current) =>
+            current.map((r) => (r.id === rowId ? { ...r, [field]: previous } : r)),
+          );
+        }
+        setError(message(caught, "保存できませんでした。"));
       } finally {
         setBusy((n) => n - 1);
       }
@@ -126,7 +136,9 @@ export function RealEstateSheet({ rows, tagOptions, internetOptions, presenceOpt
     setAdding(true);
     setError("");
     try {
-      const created = (await addRealEstateRow("")) as RealEstateRow;
+      const result = await addRealEstateRow("");
+      if (!result.ok) throw new Error(result.error);
+      const created = result.row as RealEstateRow;
       setRows((current) => [...current, created]);
       setKeyword("");
       setTagFilter(null);
@@ -135,7 +147,7 @@ export function RealEstateSheet({ rows, tagOptions, internetOptions, presenceOpt
         document.getElementById(`name-${created.id}`)?.focus();
       });
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "行を追加できませんでした。");
+      setError(message(caught, "行を追加できませんでした。"));
     } finally {
       setAdding(false);
     }
@@ -149,7 +161,8 @@ export function RealEstateSheet({ rows, tagOptions, internetOptions, presenceOpt
     setError("");
     const run = queue.current.then(async () => {
       try {
-        await deleteRealEstateRow(row.id);
+        const result = await deleteRealEstateRow(row.id);
+        if (!result.ok) throw new Error(result.error);
         setSavedAt(Date.now());
       } catch (caught) {
         // 消した行を元の位置に戻す
@@ -161,7 +174,7 @@ export function RealEstateSheet({ rows, tagOptions, internetOptions, presenceOpt
                   a.sort_order - b.sort_order || a.created_at.localeCompare(b.created_at),
               ),
         );
-        setError(caught instanceof Error ? caught.message : "削除できませんでした。");
+        setError(message(caught, "削除できませんでした。"));
       } finally {
         setBusy((n) => n - 1);
       }
@@ -226,13 +239,13 @@ export function RealEstateSheet({ rows, tagOptions, internetOptions, presenceOpt
             {visible.map((row) => (
               <tr key={row.id} className="border-b border-gray-100 last:border-b-0 hover:bg-gray-50/60">
                 <td className="sticky left-0 z-10 bg-white px-1 py-1 align-top">
-                  <input
+                  <TextCell
                     id={`name-${row.id}`}
-                    className={`${cell} font-medium`}
-                    defaultValue={row.name}
+                    className="font-medium"
+                    label="名前"
                     placeholder="物件名"
-                    aria-label="名前"
-                    onBlur={(event) => saveIfChanged(row.id, "name", event.target.value)}
+                    value={row.name}
+                    onCommit={(value) => saveIfChanged(row.id, "name", value)}
                   />
                 </td>
                 <td className="px-1 py-1 align-top">
@@ -261,16 +274,15 @@ export function RealEstateSheet({ rows, tagOptions, internetOptions, presenceOpt
                   <GrowingTextarea
                     label="住所"
                     placeholder="〒・住所"
-                    defaultValue={row.address}
+                    value={row.address}
                     onCommit={(value) => saveIfChanged(row.id, "address", value)}
                   />
                 </td>
                 <td className="px-1 py-1 align-top">
-                  <input
-                    className={cell}
-                    defaultValue={row.contract_holder}
-                    aria-label="契約名義人"
-                    onBlur={(event) => saveIfChanged(row.id, "contract_holder", event.target.value)}
+                  <TextCell
+                    label="契約名義人"
+                    value={row.contract_holder}
+                    onCommit={(value) => saveIfChanged(row.id, "contract_holder", value)}
                   />
                 </td>
                 <td className="px-1 py-1 align-top">
@@ -313,38 +325,32 @@ export function RealEstateSheet({ rows, tagOptions, internetOptions, presenceOpt
                   />
                 </td>
                 <td className="px-1 py-1 align-top">
-                  <input
-                    className={cell}
-                    defaultValue={row.mailbox}
+                  <TextCell
+                    label="郵便ポスト"
                     placeholder="右へ2回…"
-                    aria-label="郵便ポスト"
-                    onBlur={(event) => saveIfChanged(row.id, "mailbox", event.target.value)}
+                    value={row.mailbox}
+                    onCommit={(value) => saveIfChanged(row.id, "mailbox", value)}
                   />
                 </td>
                 <td className="px-1 py-1 align-top">
-                  <input
-                    className={cell}
+                  <TextCell
+                    label="鍵の本数"
                     type="number"
-                    min={0}
-                    max={999}
-                    inputMode="numeric"
-                    defaultValue={row.key_count ?? ""}
-                    aria-label="鍵の本数"
-                    onBlur={(event) => saveIfChanged(row.id, "key_count", event.target.value)}
+                    value={row.key_count == null ? "" : String(row.key_count)}
+                    onCommit={(value) => saveIfChanged(row.id, "key_count", value)}
                   />
                 </td>
                 <td className="px-1 py-1 align-top">
-                  <input
-                    className={cell}
-                    defaultValue={row.renewal_fee}
-                    aria-label="更新事務手数料"
-                    onBlur={(event) => saveIfChanged(row.id, "renewal_fee", event.target.value)}
+                  <TextCell
+                    label="更新事務手数料"
+                    value={row.renewal_fee}
+                    onCommit={(value) => saveIfChanged(row.id, "renewal_fee", value)}
                   />
                 </td>
                 <td className="px-1 py-1 align-top">
                   <GrowingTextarea
                     label="メモ"
-                    defaultValue={row.notes}
+                    value={row.notes}
                     onCommit={(value) => saveIfChanged(row.id, "notes", value)}
                   />
                 </td>
@@ -384,6 +390,57 @@ export function RealEstateSheet({ rows, tagOptions, internetOptions, presenceOpt
 }
 
 /**
+ * 入力中は自分の中だけで持ち、離れたときに保存する。保存に失敗して
+ * 親が値を元に戻したときは、その値に追従する（入れた文字が残らない）。
+ */
+function useCellText(value: string) {
+  const [text, setText] = useState(value);
+  const [shown, setShown] = useState(value);
+  // 親から来た値が変わったら、描画中にそろえる（Reactが勧めているやり方）
+  if (value !== shown) {
+    setShown(value);
+    setText(value);
+  }
+  return [text, setText] as const;
+}
+
+/** 1行の文字セル */
+function TextCell({
+  id,
+  label,
+  value,
+  placeholder,
+  type,
+  className,
+  onCommit,
+}: {
+  id?: string;
+  label: string;
+  value: string;
+  placeholder?: string;
+  type?: "text" | "number";
+  className?: string;
+  onCommit: (value: string) => void;
+}) {
+  const [text, setText] = useCellText(value);
+  return (
+    <input
+      id={id}
+      aria-label={label}
+      placeholder={placeholder}
+      type={type ?? "text"}
+      min={type === "number" ? 0 : undefined}
+      max={type === "number" ? 999 : undefined}
+      inputMode={type === "number" ? "numeric" : undefined}
+      className={`${cell} ${className ?? ""}`}
+      value={text}
+      onChange={(event) => setText(event.target.value)}
+      onBlur={() => onCommit(text)}
+    />
+  );
+}
+
+/**
  * 日付のセル。空のときは type="date" のままだと全行に mm/dd/yyyy が並んで
  * うるさいので、触るまでは普通の入力欄として出しておく。
  */
@@ -396,19 +453,21 @@ function DateCell({
   value: string | null;
   onPick: (value: string) => void;
 }) {
-  const [editing, setEditing] = useState(Boolean(value));
+  const [text, setText] = useCellText(value ?? "");
+  const [focused, setFocused] = useState(false);
   return (
     <input
-      type={editing ? "date" : "text"}
+      type={text || focused ? "date" : "text"}
       aria-label={label}
       placeholder={label.replace("契約", "")}
       className={`${cell} min-w-0 flex-1`}
-      defaultValue={value ?? ""}
-      onFocus={() => setEditing(true)}
-      onChange={(event) => onPick(event.target.value)}
-      onBlur={(event) => {
-        if (!event.target.value) setEditing(false);
+      value={text}
+      onFocus={() => setFocused(true)}
+      onChange={(event) => {
+        setText(event.target.value);
+        onPick(event.target.value);
       }}
+      onBlur={() => setFocused(false)}
     />
   );
 }
@@ -417,14 +476,15 @@ function DateCell({
 function GrowingTextarea({
   label,
   placeholder,
-  defaultValue,
+  value,
   onCommit,
 }: {
   label: string;
   placeholder?: string;
-  defaultValue: string;
+  value: string;
   onCommit: (value: string) => void;
 }) {
+  const [text, setText] = useCellText(value);
   const fit = (element: HTMLTextAreaElement | null) => {
     if (!element) return;
     element.style.height = "auto";
@@ -437,9 +497,12 @@ function GrowingTextarea({
       placeholder={placeholder}
       rows={1}
       className={`${cell} resize-none overflow-hidden`}
-      defaultValue={defaultValue}
-      onInput={(event) => fit(event.currentTarget)}
-      onBlur={(event) => onCommit(event.target.value)}
+      value={text}
+      onChange={(event) => {
+        setText(event.target.value);
+        fit(event.currentTarget);
+      }}
+      onBlur={() => onCommit(text)}
     />
   );
 }
@@ -471,6 +534,16 @@ function SelectCell({
       ))}
     </select>
   );
+}
+
+/**
+ * 画面に出す文面。通信そのものが落ちたときの英語のままの文面は出さず、
+ * こちらで用意した日本語にそろえる。
+ */
+function message(caught: unknown, fallback: string) {
+  const text = caught instanceof Error ? caught.message : "";
+  if (!text || /^[\x00-\x7F]+$/.test(text)) return fallback;
+  return text;
 }
 
 /** 画面側の行データを、保存した値と同じ形にそろえる */
