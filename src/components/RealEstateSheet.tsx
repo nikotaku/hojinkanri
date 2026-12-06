@@ -23,6 +23,9 @@ const cell =
 const columns: { key: string; label: string; width: string }[] = [
   { key: "name", label: "名前", width: "min-w-[200px]" },
   { key: "tags", label: "タグ", width: "min-w-[310px]" },
+  { key: "monthly_income", label: "月額収入", width: "min-w-[110px]" },
+  { key: "monthly_cost", label: "月額支出", width: "min-w-[110px]" },
+  { key: "balance", label: "月間収支", width: "min-w-[110px]" },
   { key: "address", label: "住所", width: "min-w-[260px]" },
   { key: "contract_holder", label: "契約名義人", width: "min-w-[120px]" },
   { key: "period", label: "契約期間", width: "min-w-[230px]" },
@@ -125,6 +128,15 @@ export function RealEstateSheet({ rows, tagOptions, internetOptions, presenceOpt
     const currentText = current == null ? "" : String(current);
     if (currentText === value) return;
     void save(rowId, field, value);
+  }
+
+  /** 金額は桁区切り付きで届くので、数字だけにしてから比べて保存する */
+  function saveMoney(rowId: string, field: "monthly_income" | "monthly_cost", text: string) {
+    const row = rowsRef.current.find((r) => r.id === rowId);
+    const digits = text.replace(/[,，\s円]/g, "").trim();
+    const currentText = row?.[field] == null ? "" : String(row[field]);
+    if (digits === currentText) return;
+    void save(rowId, field, digits);
   }
 
   function toggleTag(rowId: string, tag: string) {
@@ -269,6 +281,23 @@ export function RealEstateSheet({ rows, tagOptions, internetOptions, presenceOpt
                       );
                     })}
                   </div>
+                </td>
+                <td className="px-1 py-1 align-top">
+                  <MoneyCell
+                    label="月額収入"
+                    value={row.monthly_income}
+                    onCommit={(value) => saveMoney(row.id, "monthly_income", value)}
+                  />
+                </td>
+                <td className="px-1 py-1 align-top">
+                  <MoneyCell
+                    label="月額支出"
+                    value={row.monthly_cost}
+                    onCommit={(value) => saveMoney(row.id, "monthly_cost", value)}
+                  />
+                </td>
+                <td className="px-1 py-1 align-top">
+                  <Balance income={row.monthly_income} cost={row.monthly_cost} />
                 </td>
                 <td className="px-1 py-1 align-top">
                   <GrowingTextarea
@@ -441,6 +470,50 @@ function TextCell({
 }
 
 /**
+ * 円で入れるセル。桁区切りを付けたまま編集できる（カンマや「円」は
+ * 保存するときに外す）。触った瞬間に表示が変わると打ちにくいので、
+ * 見た目は入力中も変えない。
+ */
+function MoneyCell({
+  label,
+  value,
+  onCommit,
+}: {
+  label: string;
+  value: number | null;
+  onCommit: (value: string) => void;
+}) {
+  const [text, setText] = useCellText(value == null ? "" : value.toLocaleString("ja-JP"));
+  return (
+    <input
+      aria-label={label}
+      inputMode="numeric"
+      className={`${cell} text-right tabular-nums`}
+      value={text}
+      onChange={(event) => setText(event.target.value)}
+      onBlur={() => onCommit(text)}
+    />
+  );
+}
+
+/** 月間収支（収入 − 支出）。入力はできない。 */
+function Balance({ income, cost }: { income: number | null; cost: number | null }) {
+  if (income == null && cost == null) {
+    return <p className="px-2 py-1.5 text-right text-sm text-gray-300">—</p>;
+  }
+  const value = (income ?? 0) - (cost ?? 0);
+  return (
+    <p
+      className={`px-2 py-1.5 text-right text-sm tabular-nums ${
+        value < 0 ? "text-red-600" : value > 0 ? "text-emerald-700" : "text-gray-500"
+      }`}
+    >
+      {value.toLocaleString("ja-JP")}
+    </p>
+  );
+}
+
+/**
  * 日付のセル。空のときは type="date" のままだと全行に mm/dd/yyyy が並んで
  * うるさいので、触るまでは普通の入力欄として出しておく。
  */
@@ -550,7 +623,8 @@ function message(caught: unknown, fallback: string) {
 function normalize(field: EditableField, value: string | string[]) {
   if (field === "tags") return value as string[];
   const text = typeof value === "string" ? value : "";
-  if (field === "key_count") return text.trim() === "" ? null : Number(text);
+  if (field === "key_count" || field === "monthly_income" || field === "monthly_cost")
+    return text.trim() === "" ? null : Number(text);
   if (field === "contract_start" || field === "contract_end") return text.trim() || null;
   return text;
 }
