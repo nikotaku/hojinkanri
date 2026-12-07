@@ -19,6 +19,12 @@ export interface MobileContractDetail {
   sale_destination: string | null;
   contract_person: string | null;
   contracted_on: string | null;
+  /** 払い当て郵便番号（123-4567） */
+  assigned_postal_code: string | null;
+  /** 払い当て住所 */
+  assigned_address: string | null;
+  /** 受取人 */
+  recipient_name: string | null;
   created_at: string;
   updated_at: string;
 }

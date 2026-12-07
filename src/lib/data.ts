@@ -857,7 +857,10 @@ export type MobileContractField =
   | "sale_price"
   | "sale_destination"
   | "contract_person"
-  | "contracted_on";
+  | "contracted_on"
+  | "assigned_postal_code"
+  | "assigned_address"
+  | "recipient_name";
 
 function assertMobileService(
   service: string,
@@ -894,6 +897,9 @@ export async function createMobileContractDetail(
     sale_destination: null,
     contract_person: null,
     contracted_on: null,
+    assigned_postal_code: null,
+    assigned_address: null,
+    recipient_name: null,
     created_at: ts,
     updated_at: ts,
   };
@@ -930,7 +936,9 @@ export async function updateMobileContractDetail(
       safeValue = price;
     }
   } else {
-    safeValue = trimmed ? trimmed.slice(0, 120) : null;
+    // 住所はビル名・部屋番号まで入ると長くなる
+    const limit = field === "assigned_address" ? 200 : 120;
+    safeValue = trimmed ? trimmed.slice(0, limit) : null;
   }
   const supabase = getSupabase();
   if (supabase) {

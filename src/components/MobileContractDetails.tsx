@@ -8,6 +8,18 @@ import {
 } from "@/app/actions";
 import type { MobileContractDetail } from "@/lib/types";
 import type { MobileContractField } from "@/lib/data";
+import { formatPostalCode } from "@/lib/postal";
+
+/**
+ * 横幅のクラス。Tailwind は書かれた文字列をそのまま探すので、
+ * `lg:col-span-${n}` のような組み立て方はできない。
+ */
+function spanClass(span: 2 | 3 | 4 | undefined, wide: boolean): string {
+  if (span === 4) return "lg:col-span-4";
+  if (span === 3) return "lg:col-span-3";
+  if (span === 2 || wide) return "lg:col-span-2";
+  return "";
+}
 
 function ContractInput({
   companyId,
@@ -18,6 +30,8 @@ function ContractInput({
   value,
   type = "text",
   wide = false,
+  span,
+  format,
   onError,
 }: {
   companyId: string;
@@ -28,6 +42,10 @@ function ContractInput({
   value: string | number | null;
   type?: "text" | "date" | "number";
   wide?: boolean;
+  /** 横幅（lg 以上で何列ぶん使うか）。wide より細かく指定したいとき用 */
+  span?: 2 | 3 | 4;
+  /** 保存の前に入力を整える（郵便番号を 123-4567 の形にするなど） */
+  format?: (value: string) => string;
   onError: (message: string | null) => void;
 }) {
   const initial = value == null ? "" : String(value);
@@ -36,7 +54,8 @@ function ContractInput({
   const [pending, startTransition] = useTransition();
 
   const save = () => {
-    const next = current.trim();
+    const next = format ? format(current.trim()) : current.trim();
+    if (next !== current) setCurrent(next);
     if (next === saved) return;
     onError(null);
     startTransition(async () => {
@@ -56,7 +75,7 @@ function ContractInput({
   };
 
   return (
-    <label className={`block min-w-0 ${wide ? "lg:col-span-2" : ""}`}>
+    <label className={`block min-w-0 ${spanClass(span, wide)}`}>
       <span className="mb-1 block text-[10px] font-medium text-gray-500">
         {label}
       </span>
@@ -209,6 +228,40 @@ export function MobileContractDetails({
                   label="契約日"
                   value={detail.contracted_on}
                   type="date"
+                  onError={setError}
+                />
+              </div>
+
+              {/* 端末の送り先 */}
+              <div className="mt-1.5 grid grid-cols-1 gap-1.5 border-t border-gray-200 pt-1.5 sm:grid-cols-2 lg:grid-cols-6">
+                <ContractInput
+                  companyId={companyId}
+                  detailId={detail.id}
+                  field="assigned_postal_code"
+                  label="払い当て郵便番号"
+                  placeholder="例：150-0031"
+                  value={detail.assigned_postal_code}
+                  format={formatPostalCode}
+                  onError={setError}
+                />
+                <ContractInput
+                  companyId={companyId}
+                  detailId={detail.id}
+                  field="assigned_address"
+                  label="払い当て住所"
+                  placeholder="例：東京都渋谷区桜丘町4-14 ○○ビル301"
+                  value={detail.assigned_address}
+                  span={3}
+                  onError={setError}
+                />
+                <ContractInput
+                  companyId={companyId}
+                  detailId={detail.id}
+                  field="recipient_name"
+                  label="受取人"
+                  placeholder="例：山田 太郎"
+                  value={detail.recipient_name}
+                  span={2}
                   onError={setError}
                 />
               </div>
