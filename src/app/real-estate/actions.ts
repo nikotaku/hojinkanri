@@ -178,6 +178,22 @@ export async function saveMonthlyRevenue(
     const yen = toYen(value);
 
     const db = realEstateDb();
+
+    if (yen !== null) {
+      // 別のタブや端末から同じ物件・同じ月を同時に保存しても落ちないよう、
+      // 先に読まずに upsert する。渡した列だけが更新される。
+      const { error } = await db
+        .from("real_estate_monthly_revenue")
+        .upsert(
+          { property_id: propertyId, month, [field]: yen, updated_at: new Date().toISOString() },
+          { onConflict: "property_id,month" },
+        );
+      if (error) throw new Error(error.message);
+      revalidatePath("/real-estate");
+      return { ok: true };
+    }
+
+    // 空にするときだけ、その月の行を見てから決める。
     const { data: existing, error: readError } = await db
       .from("real_estate_monthly_revenue")
       .select("id,income,cost")
@@ -186,18 +202,8 @@ export async function saveMonthlyRevenue(
       .maybeSingle();
     if (readError) throw new Error(readError.message);
 
-    if (!existing) {
-      // その月がまだ無いときだけ作る。空を入れただけなら作らない。
-      if (yen === null) {
-        revalidatePath("/real-estate");
-        return { ok: true };
-      }
-      const { error } = await db
-        .from("real_estate_monthly_revenue")
-        .insert({ property_id: propertyId, month, [field]: yen });
-      if (error) throw new Error(error.message);
-    } else {
-      const next = { ...existing, [field]: yen };
+    if (existing) {
+      const next = { ...existing, [field]: null };
       if (next.income === null && next.cost === null) {
         // 両方空になったら、その月の行は残さない
         const { error } = await db
@@ -208,7 +214,7 @@ export async function saveMonthlyRevenue(
       } else {
         const { error } = await db
           .from("real_estate_monthly_revenue")
-          .update({ [field]: yen, updated_at: new Date().toISOString() })
+          .update({ [field]: null, updated_at: new Date().toISOString() })
           .eq("id", existing.id);
         if (error) throw new Error(error.message);
       }
