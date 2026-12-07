@@ -16,10 +16,13 @@ const TEXT_FIELDS = [
 ] as const;
 /** 日付として保存する列 */
 const DATE_FIELDS = ["contract_start", "contract_end"] as const;
+/** 円で保存する列 */
+const MONEY_FIELDS = ["monthly_income", "monthly_cost"] as const;
 
 type TextField = (typeof TEXT_FIELDS)[number];
 type DateField = (typeof DATE_FIELDS)[number];
-export type EditableField = TextField | DateField | "key_count" | "tags";
+type MoneyField = (typeof MONEY_FIELDS)[number];
+export type EditableField = TextField | DateField | MoneyField | "key_count" | "tags";
 
 /**
  * サーバーアクションの結果。本番ビルドの Next.js は投げた例外の文面を
@@ -35,6 +38,8 @@ const isTextField = (f: string): f is TextField =>
   (TEXT_FIELDS as readonly string[]).includes(f);
 const isDateField = (f: string): f is DateField =>
   (DATE_FIELDS as readonly string[]).includes(f);
+const isMoneyField = (f: string): f is MoneyField =>
+  (MONEY_FIELDS as readonly string[]).includes(f);
 
 /**
  * セル1つを保存する。スプレッドシートと同じ感覚で、入力から離れた
@@ -82,6 +87,18 @@ async function writeCell(
       if (!Number.isInteger(count) || count < 0 || count > 999)
         throw new Error("鍵の本数は0〜999の整数で入力してください。");
       patch.key_count = count;
+    }
+  } else if (isMoneyField(field)) {
+    if (typeof value !== "string") throw new Error("金額が不正です。");
+    // 「120,000」「120000円」のように打たれても受け取る
+    const text = value.replace(/[,，\s円]/g, "").trim();
+    if (!text) {
+      patch[field] = null;
+    } else {
+      const yen = Number(text);
+      if (!Number.isInteger(yen) || yen < 0 || yen > 1_000_000_000)
+        throw new Error("金額は0円以上の整数（10億円まで）で入力してください。");
+      patch[field] = yen;
     }
   } else if (isDateField(field)) {
     if (typeof value !== "string") throw new Error("日付が不正です。");

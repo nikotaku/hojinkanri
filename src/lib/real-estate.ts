@@ -18,6 +18,10 @@ export type RealEstateRow = {
   mailbox: string;
   key_count: number | null;
   renewal_fee: string;
+  /** 月額の収入（円） */
+  monthly_income: number | null;
+  /** 月額の支出（円） */
+  monthly_cost: number | null;
   notes: string;
   created_at: string;
   updated_at: string;
