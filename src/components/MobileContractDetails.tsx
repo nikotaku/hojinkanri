@@ -32,6 +32,7 @@ function ContractInput({
   wide = false,
   span,
   format,
+  maxLength,
   onError,
 }: {
   companyId: string;
@@ -46,6 +47,11 @@ function ContractInput({
   span?: 2 | 3 | 4;
   /** 保存の前に入力を整える（郵便番号を 123-4567 の形にするなど） */
   format?: (value: string) => string;
+  /**
+   * 入力できる文字数。保存側にも上限があるので、黙って切り詰められないよう
+   * ここで止める。
+   */
+  maxLength?: number;
   onError: (message: string | null) => void;
 }) {
   const initial = value == null ? "" : String(value);
@@ -84,6 +90,7 @@ function ContractInput({
         min={type === "number" ? 0 : undefined}
         step={type === "number" ? 1 : undefined}
         inputMode={type === "number" ? "numeric" : undefined}
+        maxLength={type === "text" ? (maxLength ?? 120) : undefined}
         value={current}
         placeholder={placeholder}
         disabled={pending}
@@ -251,6 +258,7 @@ export function MobileContractDetails({
                   label="払い当て住所"
                   placeholder="例：東京都渋谷区桜丘町4-14 ○○ビル301"
                   value={detail.assigned_address}
+                  maxLength={200}
                   span={3}
                   onError={setError}
                 />
