@@ -1,29 +1,72 @@
 "use server";
 import { revalidatePath } from "next/cache";
-import { phoneDb } from "@/lib/phone-050";
+import { CONTRACT_KINDS, CONTRACT_KIND_VALUES, phoneDb, type ContractKind } from "@/lib/phone-050";
 
 const value = (form:FormData,key:string) => {
   const v=form.get(key);
   return typeof v==="string" && v.trim() ? v.trim():null;
 };
-const validPhone=(v:string|null):v is string => !!v && /^050\d{8}$/.test(v);
+/** 種別ごとに番号（SIMは識別子）を確かめる */
+function checkedNumber(kind:ContractKind, raw:string):string {
+  const rule=CONTRACT_KINDS.find(k=>k.kind===kind);
+  if(!rule)throw new Error("種別が不正です。");
+  const value=rule.pattern?raw.replace(/[\s-]/g,""):raw.trim();
+  if(!value)throw new Error(`${rule.numberLabel}を入力してください。`);
+  if(rule.pattern){
+    if(!rule.pattern.test(value))throw new Error(rule.patternHint??"番号の形式が正しくありません。");
+    return value;
+  }
+  if(value.length>60)throw new Error("60文字以内で入力してください。");
+  return value;
+}
+const checkedKind=(v:string|null):ContractKind => {
+  const kind=v??"050";
+  if(!CONTRACT_KIND_VALUES.includes(kind as ContractKind))throw new Error("種別が不正です。");
+  return kind as ContractKind;
+};
+const checkedDate=(v:string|null,label:string)=>{
+  if(!v)return null;
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(v))throw new Error(`${label}はYYYY-MM-DDで入力してください。`);
+  return v;
+};
 const numberStatuses=["available","applying","active","suspended","cancelled"];
 const applicationStatuses=["draft","submitted","reviewing","approved","rejected","activated","cancelled"];
 const dateOrNull=(s:string|null)=>s || null;
 const money=(s:string|null)=>s===null?null:Number(s);
 
 export async function createPhone050(form:FormData) {
-  const phone=(value(form,"phone_number")??"").replace(/[\s-]/g,"");
-  if(!validPhone(phone))throw new Error("050番号は11桁の数字で入力してください。");
+  const kind=checkedKind(value(form,"kind"));
+  const phone=checkedNumber(kind, value(form,"phone_number")??"");
   const cost=money(value(form,"monthly_cost"));
   if(cost!==null && (!Number.isFinite(cost)||cost<0))throw new Error("月額料金が不正です。");
+  const start=checkedDate(value(form,"contract_start"),"契約開始日");
+  const end=checkedDate(value(form,"contract_end"),"契約終了日");
+  if(start&&end&&end<start)throw new Error("契約終了日は開始日より後にしてください。");
   const {error}=await phoneDb().from("phone_050_numbers").insert({
-    phone_number:phone, provider:value(form,"provider"),
+    kind, phone_number:phone, provider:value(form,"provider"),
     purchased_on:dateOrNull(value(form,"purchased_on")),
-    monthly_cost:cost, contract_company_id:value(form,"contract_company_id"),
+    monthly_cost:cost, contract_start:start, contract_end:end,
+    contract_company_id:value(form,"contract_company_id"),
     notes:value(form,"notes"),
   });
-  if(error)throw new Error(error.code==="23505"?"登録済みの050番号です。":error.message);
+  if(error)throw new Error(error.code==="23505"?"すでに登録されています。":error.message);
+  revalidatePath("/phone-050");
+}
+
+/** 契約期間と月額をまとめて更新する */
+export async function updatePhoneContractAction(form:FormData) {
+  const id=value(form,"id");
+  if(!id)throw new Error("対象が不正です。");
+  const start=checkedDate(value(form,"contract_start"),"契約開始日");
+  const end=checkedDate(value(form,"contract_end"),"契約終了日");
+  if(start&&end&&end<start)throw new Error("契約終了日は開始日より後にしてください。");
+  const cost=money(value(form,"monthly_cost"));
+  if(cost!==null && (!Number.isFinite(cost)||cost<0))throw new Error("月額料金が不正です。");
+  const {error}=await phoneDb().from("phone_050_numbers").update({
+    contract_start:start, contract_end:end, monthly_cost:cost,
+    updated_at:new Date().toISOString(),
+  }).eq("id",id);
+  if(error)throw new Error(error.message);
   revalidatePath("/phone-050");
 }
 export async function updatePhone050(form:FormData) {
