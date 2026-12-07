@@ -1,16 +1,19 @@
 "use client";
 
 import { useMemo, useRef, useState } from "react";
-import type { RealEstateRow } from "@/lib/real-estate";
+import type { SheetRow } from "@/lib/real-estate";
 import {
   addRealEstateRow,
   deleteRealEstateRow,
+  saveMonthlyRevenue,
   saveRealEstateCell,
   type EditableField,
 } from "@/app/real-estate/actions";
 
 type Props = {
-  rows: RealEstateRow[];
+  rows: SheetRow[];
+  /** いま表示している月（YYYY-MM-01）。金額はこの月に保存する。 */
+  month: string;
   tagOptions: readonly string[];
   internetOptions: readonly string[];
   presenceOptions: readonly string[];
@@ -42,7 +45,7 @@ const columns: { key: string; label: string; width: string }[] = [
  * 不動産の一覧を、Web上でそのまま編集できる表にする。
  * 1セルずつ、入力から離れた（または選び直した）時点で保存する。
  */
-export function RealEstateSheet({ rows, tagOptions, internetOptions, presenceOptions }: Props) {
+export function RealEstateSheet({ rows, month, tagOptions, internetOptions, presenceOptions }: Props) {
   const [data, setData] = useState(rows);
   const [busy, setBusy] = useState(0);
   const [savedAt, setSavedAt] = useState<number | null>(null);
@@ -53,6 +56,13 @@ export function RealEstateSheet({ rows, tagOptions, internetOptions, presenceOpt
   // 画面に出している行の「いま」の値。setData は次の描画まで反映されないので、
   // 連続でタップされたときに古い値から次の値を組み立てないよう、ここから読む。
   const rowsRef = useRef(rows);
+  // 月を切り替えるとサーバーから別の金額が来るので、その行に入れ替える
+  const [shownMonth, setShownMonth] = useState(month);
+  if (month !== shownMonth) {
+    setShownMonth(month);
+    rowsRef.current = rows;
+    setData(rows);
+  }
   // 保存は1件ずつ順番に流す。先に出した更新が後から届いて、新しい値を
   // 上書きしてしまうのを防ぐ。
   const queue = useRef<Promise<unknown>>(Promise.resolve());
@@ -61,7 +71,7 @@ export function RealEstateSheet({ rows, tagOptions, internetOptions, presenceOpt
   const edits = useRef(new Map<string, number>());
 
   /** 画面の値を書き換える（rowsRef と state を必ず一緒に動かす） */
-  function setRows(next: (current: RealEstateRow[]) => RealEstateRow[]) {
+  function setRows(next: (current: SheetRow[]) => SheetRow[]) {
     rowsRef.current = next(rowsRef.current);
     setData(rowsRef.current);
   }
@@ -130,13 +140,41 @@ export function RealEstateSheet({ rows, tagOptions, internetOptions, presenceOpt
     void save(rowId, field, value);
   }
 
-  /** 金額は桁区切り付きで届くので、数字だけにしてから比べて保存する */
-  function saveMoney(rowId: string, field: "monthly_income" | "monthly_cost", text: string) {
+  /**
+   * 金額は選んでいる月の行として保存する。桁区切り付きで届くので、
+   * 数字だけにしてから今の値と比べる。
+   */
+  function saveMoney(rowId: string, field: "income" | "cost", text: string) {
+    const key = field === "income" ? "monthly_income" : "monthly_cost";
     const row = rowsRef.current.find((r) => r.id === rowId);
     const digits = text.replace(/[,，\s円]/g, "").trim();
-    const currentText = row?.[field] == null ? "" : String(row[field]);
+    const currentText = row?.[key] == null ? "" : String(row[key]);
     if (digits === currentText) return;
-    void save(rowId, field, digits);
+
+    const previous = row?.[key] ?? null;
+    const editKey = `${rowId}:${key}`;
+    const mine = (edits.current.get(editKey) ?? 0) + 1;
+    edits.current.set(editKey, mine);
+    setRows((current) =>
+      current.map((r) => (r.id === rowId ? { ...r, [key]: digits === "" ? null : Number(digits) } : r)),
+    );
+    setBusy((n) => n + 1);
+    setError("");
+    const run = queue.current.then(async () => {
+      try {
+        const result = await saveMonthlyRevenue(rowId, month, field, digits);
+        if (!result.ok) throw new Error(result.error);
+        setSavedAt(Date.now());
+      } catch (caught) {
+        if (edits.current.get(editKey) === mine) {
+          setRows((current) => current.map((r) => (r.id === rowId ? { ...r, [key]: previous } : r)));
+        }
+        setError(message(caught, "保存できませんでした。"));
+      } finally {
+        setBusy((n) => n - 1);
+      }
+    });
+    queue.current = run;
   }
 
   function toggleTag(rowId: string, tag: string) {
@@ -150,7 +188,7 @@ export function RealEstateSheet({ rows, tagOptions, internetOptions, presenceOpt
     try {
       const result = await addRealEstateRow("");
       if (!result.ok) throw new Error(result.error);
-      const created = result.row as RealEstateRow;
+      const created = result.row as SheetRow;
       setRows((current) => [...current, created]);
       setKeyword("");
       setTagFilter(null);
@@ -165,7 +203,7 @@ export function RealEstateSheet({ rows, tagOptions, internetOptions, presenceOpt
     }
   }
 
-  async function removeRow(row: RealEstateRow) {
+  async function removeRow(row: SheetRow) {
     const label = row.name.trim() || "名前のない行";
     if (!window.confirm(`「${label}」を削除します。元に戻せません。よろしいですか？`)) return;
     setRows((current) => current.filter((r) => r.id !== row.id));
@@ -286,14 +324,14 @@ export function RealEstateSheet({ rows, tagOptions, internetOptions, presenceOpt
                   <MoneyCell
                     label="月額収入"
                     value={row.monthly_income}
-                    onCommit={(value) => saveMoney(row.id, "monthly_income", value)}
+                    onCommit={(value) => saveMoney(row.id, "income", value)}
                   />
                 </td>
                 <td className="px-1 py-1 align-top">
                   <MoneyCell
                     label="月額支出"
                     value={row.monthly_cost}
-                    onCommit={(value) => saveMoney(row.id, "monthly_cost", value)}
+                    onCommit={(value) => saveMoney(row.id, "cost", value)}
                   />
                 </td>
                 <td className="px-1 py-1 align-top">
@@ -623,8 +661,7 @@ function message(caught: unknown, fallback: string) {
 function normalize(field: EditableField, value: string | string[]) {
   if (field === "tags") return value as string[];
   const text = typeof value === "string" ? value : "";
-  if (field === "key_count" || field === "monthly_income" || field === "monthly_cost")
-    return text.trim() === "" ? null : Number(text);
+  if (field === "key_count") return text.trim() === "" ? null : Number(text);
   if (field === "contract_start" || field === "contract_end") return text.trim() || null;
   return text;
 }

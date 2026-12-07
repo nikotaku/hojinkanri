@@ -16,13 +16,9 @@ const TEXT_FIELDS = [
 ] as const;
 /** 日付として保存する列 */
 const DATE_FIELDS = ["contract_start", "contract_end"] as const;
-/** 円で保存する列 */
-const MONEY_FIELDS = ["monthly_income", "monthly_cost"] as const;
-
 type TextField = (typeof TEXT_FIELDS)[number];
 type DateField = (typeof DATE_FIELDS)[number];
-type MoneyField = (typeof MONEY_FIELDS)[number];
-export type EditableField = TextField | DateField | MoneyField | "key_count" | "tags";
+export type EditableField = TextField | DateField | "key_count" | "tags";
 
 /**
  * サーバーアクションの結果。本番ビルドの Next.js は投げた例外の文面を
@@ -38,8 +34,6 @@ const isTextField = (f: string): f is TextField =>
   (TEXT_FIELDS as readonly string[]).includes(f);
 const isDateField = (f: string): f is DateField =>
   (DATE_FIELDS as readonly string[]).includes(f);
-const isMoneyField = (f: string): f is MoneyField =>
-  (MONEY_FIELDS as readonly string[]).includes(f);
 
 /**
  * セル1つを保存する。スプレッドシートと同じ感覚で、入力から離れた
@@ -87,18 +81,6 @@ async function writeCell(
       if (!Number.isInteger(count) || count < 0 || count > 999)
         throw new Error("鍵の本数は0〜999の整数で入力してください。");
       patch.key_count = count;
-    }
-  } else if (isMoneyField(field)) {
-    if (typeof value !== "string") throw new Error("金額が不正です。");
-    // 「120,000」「120000円」のように打たれても受け取る
-    const text = value.replace(/[,，\s円]/g, "").trim();
-    if (!text) {
-      patch[field] = null;
-    } else {
-      const yen = Number(text);
-      if (!Number.isInteger(yen) || yen < 0 || yen > 1_000_000_000)
-        throw new Error("金額は0円以上の整数（10億円まで）で入力してください。");
-      patch[field] = yen;
     }
   } else if (isDateField(field)) {
     if (typeof value !== "string") throw new Error("日付が不正です。");
@@ -166,5 +148,80 @@ export async function deleteRealEstateRow(id: string): Promise<SaveResult> {
     return { ok: true };
   } catch (caught) {
     return { ok: false, error: caught instanceof Error ? caught.message : "削除できませんでした。" };
+  }
+}
+
+/** 「120,000」「120000円」のような入力を円の数値にする */
+function toYen(value: string): number | null {
+  const text = value.replace(/[,，\s円]/g, "").trim();
+  if (!text) return null;
+  const yen = Number(text);
+  if (!Number.isInteger(yen) || yen < 0 || yen > 1_000_000_000)
+    throw new Error("金額は0円以上の整数（10億円まで）で入力してください。");
+  return yen;
+}
+
+/**
+ * その物件の、その月の収入または支出を保存する。
+ * 月ごとに1行なので、過去の月を直しても今月の数字は変わらない。
+ */
+export async function saveMonthlyRevenue(
+  propertyId: string,
+  month: string,
+  field: "income" | "cost",
+  value: string,
+): Promise<SaveResult> {
+  try {
+    if (!propertyId) throw new Error("物件が不正です。");
+    if (!/^\d{4}-\d{2}-01$/.test(month)) throw new Error("月が不正です。");
+    if (field !== "income" && field !== "cost") throw new Error("列が不正です。");
+    const yen = toYen(value);
+
+    const db = realEstateDb();
+
+    if (yen !== null) {
+      // 別のタブや端末から同じ物件・同じ月を同時に保存しても落ちないよう、
+      // 先に読まずに upsert する。渡した列だけが更新される。
+      const { error } = await db
+        .from("real_estate_monthly_revenue")
+        .upsert(
+          { property_id: propertyId, month, [field]: yen, updated_at: new Date().toISOString() },
+          { onConflict: "property_id,month" },
+        );
+      if (error) throw new Error(error.message);
+      revalidatePath("/real-estate");
+      return { ok: true };
+    }
+
+    // 空にするときだけ、その月の行を見てから決める。
+    const { data: existing, error: readError } = await db
+      .from("real_estate_monthly_revenue")
+      .select("id,income,cost")
+      .eq("property_id", propertyId)
+      .eq("month", month)
+      .maybeSingle();
+    if (readError) throw new Error(readError.message);
+
+    if (existing) {
+      const next = { ...existing, [field]: null };
+      if (next.income === null && next.cost === null) {
+        // 両方空になったら、その月の行は残さない
+        const { error } = await db
+          .from("real_estate_monthly_revenue")
+          .delete()
+          .eq("id", existing.id);
+        if (error) throw new Error(error.message);
+      } else {
+        const { error } = await db
+          .from("real_estate_monthly_revenue")
+          .update({ [field]: null, updated_at: new Date().toISOString() })
+          .eq("id", existing.id);
+        if (error) throw new Error(error.message);
+      }
+    }
+    revalidatePath("/real-estate");
+    return { ok: true };
+  } catch (caught) {
+    return failed(caught);
   }
 }
