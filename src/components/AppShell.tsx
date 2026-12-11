@@ -9,6 +9,7 @@ const nav = [
   { href: "/", label: "ダッシュボード", icon: "📊" },
   { href: "/companies", label: "法人管理", icon: "🏢" },
   { href: "/cases", label: "案件管理", icon: "📁" },
+  { href: "/consulting-guide", label: "施策・設定解説", icon: "📘" },
   { href: "/mobile", label: "法人モバイル回線", icon: "📱" },
   { href: "/phone-050", label: "契約管理", icon: "☎" },
   { href: "/real-estate", label: "不動産スプレッドシート", icon: "🏠" },
