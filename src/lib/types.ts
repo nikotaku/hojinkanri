@@ -449,6 +449,7 @@ export const TAXI_STATUS_OPTIONS = [
   "使用中",
   "限度額まで使用",
   "審査落ち",
+  "申し込み不可",
 ] as const;
 
 /** 口座関連ステータスの選択肢 */
